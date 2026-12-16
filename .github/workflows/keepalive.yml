@@ -35,9 +35,12 @@ jobs:
         env:
           APP_URL: https://mytutor1.streamlit.app
         run: python .github/keepalive.py
-      # Supabase pulsuz layihəni 7 gün sorğu olmayanda dayandırır. Bu addım bazaya kiçik bir oxuma sorğusu göndərir.
-      # Yalnız publishable (anon) açar istifadə olunur; RLS səbəbindən heç bir data qaytarılmır, sadəcə baza "aktiv" sayılır.
-      # Lazım olan GitHub Secrets: SUPABASE_URL və SUPABASE_KEY (publishable). service_role QOYMA.
+      # Supabase pulsuz layihəni 7 gün sorğu olmayanda dayandırır. Bu addım bazada real, uğurlu bir sorğu işlədir.
+      # Əvvəl profiles cədvəli oxunurdu, amma anon rolunun ona icazəsi yoxdur: hər dəfə 401 qayıdırdı,
+      # sorğu "aktivlik" sayılmırdı və baza yenə dayandırılırdı. İndi tətbiqin özünün girişsiz çağırdığı
+      # invite_required() funksiyası çağırılır (yalnız true/false qaytarır, heç bir data göstərmir).
+      # Cavab 200 deyilsə iş "failed" olur, GitHub e-poçt göndərir; xəta artıq gizlənmir.
+      # Lazım olan GitHub Secrets: SUPABASE_URL və SUPABASE_KEY (publishable / anon). service_role QOYMA.
       - name: Bazanı oyat
         if: always()
         env:
@@ -45,16 +48,28 @@ jobs:
           SB_KEY: ${{ secrets.SUPABASE_KEY }}
         run: |
           if [ -z "$SB_URL" ] || [ -z "$SB_KEY" ]; then
-            echo "::warning::SUPABASE_URL və ya SUPABASE_KEY secret-i yoxdur, baza oyadılmadı."
-            exit 0
-          fi
-          base="${SB_URL%/}"; base="${base%/rest/v1}"; base="${base%/}"   # sonda /rest/v1 və ya / qalıbsa təmizlə
-          code=$(curl -s -o /tmp/sb.txt -w "%{http_code}" --max-time 30 \
-            -H "apikey: $SB_KEY" \
-            "$base/rest/v1/profiles?select=id&limit=1")
-          echo "Supabase cavabı: $code"
-          if [ "$code" != "200" ]; then echo "Mesaj: $(head -c 300 /tmp/sb.txt)"; fi
-          if [ "$code" -ge 500 ] || [ "$code" = "000" ]; then
-            echo "::error::Baza cavab vermədi (kod $code). Supabase panelində layihə dayandırılıbsa, Restore bas."
+            echo "::error::SUPABASE_URL və ya SUPABASE_KEY secret-i yoxdur, baza oyadılmadı."
             exit 1
           fi
+          base="${SB_URL%/}"; base="${base%/rest/v1}"; base="${base%/}"   # sonda /rest/v1 və ya / qalıbsa təmizlə
+          code=000
+          for try in 1 2 3; do
+            rc=0
+            code=$(curl -s -o /tmp/sb.txt -w "%{http_code}" --max-time 30 -X POST \
+              -H "apikey: $SB_KEY" -H "Authorization: Bearer $SB_KEY" \
+              -H "Content-Type: application/json" -d '{}' \
+              "$base/rest/v1/rpc/invite_required") || rc=$?
+            echo "Cəhd $try: Supabase cavabı $code (curl kodu $rc)"
+            [ "$code" = "200" ] && break
+            sleep 20
+          done
+          if [ "$code" != "200" ]; then
+            echo "Mesaj: $(head -c 300 /tmp/sb.txt 2>/dev/null)"
+            if [ "$code" = "000" ]; then
+              echo "::error::Bazaya çatmaq olmadı. Supabase panelində layihə dayandırılıbsa (Paused), Restore bas."
+            else
+              echo "::error::Baza sorğunu rədd etdi (kod $code), oyaq saxlama işləmir. Açarı və funksiya icazəsini yoxla."
+            fi
+            exit 1
+          fi
+          echo "Baza oyaqdır."
